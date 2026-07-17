@@ -1,0 +1,14 @@
+# Local secrets and overrides
+.env
+.env.*
+src/main/resources/application.properties
+src/main/resources/application-local.yml
+
+# Local AI model binary (exceeds GitHub's single-file limit)
+src/main/resources/model/bge-reranker-model/*.onnx
+
+# Build and IDE output
+target/
+.idea/
+*.iml
+*.log
