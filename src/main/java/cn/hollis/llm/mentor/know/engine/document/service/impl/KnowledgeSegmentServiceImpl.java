@@ -2,6 +2,7 @@ package cn.hollis.llm.mentor.know.engine.document.service.impl;
 
 import cn.hollis.llm.mentor.know.engine.document.entity.KnowledgeSegment;
 import cn.hollis.llm.mentor.know.engine.document.mapper.KnowledgeSegmentMapper;
+import cn.hollis.llm.mentor.know.engine.document.service.ChunkTextCache;
 import cn.hollis.llm.mentor.know.engine.document.service.KnowledgeSegmentService;
 import cn.hollis.llm.mentor.know.engine.document.service.VectorStoreService;
 import cn.hollis.llm.mentor.know.engine.rag.constant.MetadataKeyConstant;
@@ -9,7 +10,6 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,7 +18,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -31,34 +30,15 @@ import java.util.stream.Collectors;
 public class KnowledgeSegmentServiceImpl extends ServiceImpl<KnowledgeSegmentMapper, KnowledgeSegment> implements KnowledgeSegmentService {
 
     @Autowired
-    private StringRedisTemplate stringRedisTemplate;
+    private ChunkTextCache chunkTextCache;
 
     @Autowired
     private VectorStoreService vectorStoreService;
 
     @Override
     public String getTextByChunkId(Serializable chunkId) {
-        String text = stringRedisTemplate.opsForValue().get(chunkId);
-        if (text != null) {
-            if (text.isEmpty()) {
-                return null;
-            }
-            return text;
-        }
-
-        QueryWrapper<KnowledgeSegment> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("chunk_id", chunkId);
-        KnowledgeSegment segment = super.getOne(queryWrapper);
-
-        if (segment != null) {
-            stringRedisTemplate.opsForValue().set(chunkId.toString(), segment.getText(), 30, TimeUnit.SECONDS);
-            return segment.getText();
-        } else {
-            // 缓存空值，避免缓存击穿，重复查询数据库
-            stringRedisTemplate.opsForValue().set(chunkId.toString(), "");
-        }
-
-        return null;
+        // 三级缓存：Caffeine(L1) → Redis(L2) → MySQL(L3)，命中逐级回填，空值双层防穿透
+        return chunkTextCache.get(String.valueOf(chunkId));
     }
 
     /**
@@ -192,8 +172,8 @@ public class KnowledgeSegmentServiceImpl extends ServiceImpl<KnowledgeSegmentMap
             super.updateById(parentSegment);
             log.info("子分段修改已同步更新父分段, parentChunkId: {}, parentSegmentId: {}", parentChunkId, parentSegment.getId());
 
-            // 清除父分段的 Redis 缓存
-            stringRedisTemplate.delete(parentChunkId);
+            // 清除父分段的各级缓存（L1 Caffeine + L2 Redis）
+            chunkTextCache.evict(parentChunkId);
         } else {
             log.warn("子分段修改后父分段文本未匹配到旧文本，跳过同步, parentChunkId: {}, segmentId: {}", parentChunkId, oldSegment.getId());
         }
